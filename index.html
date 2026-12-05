@@ -15,10 +15,143 @@
 <style>
   html, body { margin: 0; height: 100%; background: #FAF8F1; }
   iframe { display: block; border: 0; width: 100%; height: 100vh; height: 100dvh; }
+  #push-banner { position: fixed; inset: auto 0 0; z-index: 10; display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: #FAF8F1; border-top: 2px solid #1F6F68; font: 700 18px system-ui, sans-serif; }
+  #push-banner[hidden], #push-message:empty { display: none; }
+  #push-banner button { font: inherit; padding: 10px 16px; border-radius: 10px; border: 1px solid #1F6F68; cursor: pointer; }
+  #push-enable { background: #14554F; color: #fff; }
+  #push-later { background: #fff; color: #14554F; }
 </style>
 </head>
-<body>
+<body data-push-role="staff">
+<script src="firebase-config.js"></script>
+<div id="push-banner" hidden>
+  <span id="push-message" role="status"></span>
+  <button type="button" id="push-enable">通知を受け取る</button>
+  <button type="button" id="push-later">あとで</button>
+</div>
+<script>
+(() => {
+  const config = window.FIREBASE_CONFIG;
+  const vapidKey = window.FIREBASE_VAPID_KEY;
+  if (!vapidKey || !config || !Object.values(config).every(Boolean)) return;
+
+  const role = document.body.dataset.pushRole;
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const supported = !!(window.Notification && navigator.serviceWorker && window.PushManager);
+  const banner = document.getElementById("push-banner");
+  const enable = document.getElementById("push-enable");
+  const message = document.getElementById("push-message");
+  const deferKey = "kk-push-later-" + role;
+  let peer, messagingLoad, running;
+  const today = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
+  let deferred = "";
+  try { deferred = localStorage.getItem(deferKey); } catch (_) {}
+
+  function showBanner(explicit) {
+    if (!peer?.loggedIn || !supported || (appleMobile && !standalone)) return;
+    if (!explicit && (!standalone || deferred === today() || Notification.permission !== "default")) return;
+    message.textContent = Notification.permission === "denied" ? "端末の設定で通知を許可してください。" : "";
+    enable.hidden = Notification.permission === "denied";
+    banner.hidden = false;
+    if (explicit && Notification.permission === "granted") register(peer);
+  }
+
+  function setBadge(value) {
+    Promise.resolve().then(() => {
+      if (value === 0 && navigator.clearAppBadge) return navigator.clearAppBadge();
+      if (Number.isInteger(value) && value > 0 && navigator.setAppBadge) return navigator.setAppBadge(value);
+    }).catch(() => {});
+  }
+
+  function loadScript(file) {
+    return new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://www.gstatic.com/firebasejs/10.13.2/" + file;
+      script.onload = resolve;
+      script.onerror = reject;
+      document.head.append(script);
+    });
+  }
+
+  function getMessaging() {
+    if (!messagingLoad) messagingLoad = loadScript("firebase-app-compat.js")
+      .then(() => loadScript("firebase-messaging-compat.js"))
+      .then(() => {
+        firebase.initializeApp(config);
+        return firebase.messaging();
+      }).catch((err) => { messagingLoad = null; throw err; });
+    return messagingLoad;
+  }
+
+  function register(destination, permission = Promise.resolve(Notification.permission)) {
+    if (!destination?.loggedIn || running === destination.session) return;
+    running = destination.session;
+    enable.disabled = true;
+    (async () => {
+      if (await permission !== "granted") {
+        if (peer?.session === destination.session) showBanner(true);
+        return;
+      }
+      const registration = await navigator.serviceWorker.register("firebase-messaging-sw.js");
+      await navigator.serviceWorker.ready;
+      const messaging = await getMessaging();
+      const token = await messaging.getToken({ vapidKey, serviceWorkerRegistration: registration });
+      if (!token) throw new Error("端末の登録番号を取得できませんでした");
+      if (peer?.session !== destination.session || !peer.loggedIn) return;
+      const ua = appleMobile ? (/iPhone/.test(navigator.userAgent) ? "iPhone" : "iPad") :
+        /Android/.test(navigator.userAgent) ? "Android" : "パソコン";
+      destination.source.postMessage({ type: "kk-push-token", token, role, ua, session: destination.session }, destination.origin);
+      banner.hidden = true;
+    })().catch(() => {
+      if (peer?.session !== destination.session || !peer.loggedIn) return;
+      if (!banner.hidden) message.textContent = "通知の設定に失敗しました。もう一度お試しください。";
+    }).finally(() => {
+      if (running === destination.session) { running = null; enable.disabled = false; }
+    });
+  }
+
+  enable.addEventListener("click", () => {
+    if (!peer?.loggedIn || enable.disabled) return;
+    register(peer, Notification.permission === "granted"
+      ? Promise.resolve("granted") : Notification.requestPermission());
+  });
+  document.getElementById("push-later").addEventListener("click", () => {
+    deferred = today();
+    try { localStorage.setItem(deferKey, deferred); } catch (_) {}
+    banner.hidden = true;
+  });
+
+  window.addEventListener("message", (event) => {
+    if (!/^https:\/\/(?:script\.google\.com|(?:[a-z0-9-]+[-.])?script\.googleusercontent\.com)$/.test(event.origin)) return;
+    const iframe = document.getElementById("shift-frame");
+    let source = event.source;
+    while (source && source !== window && source !== iframe?.contentWindow) {
+      const parent = source.parent;
+      if (parent === source) break;
+      source = parent;
+    }
+    if (!source || source !== iframe?.contentWindow) return;
+    const data = event.data;
+    if (data?.type === "kk-push-hello") {
+      if (peer?.session !== data.session) banner.hidden = true;
+      const loggedIn = data.loggedIn === true && data.role === role;
+      peer = { source: event.source, origin: event.origin, session: data.session, loggedIn };
+      setBadge(loggedIn ? data.unread : 0);
+      event.source.postMessage({
+        type: "kk-push-ready", role, available: supported && (!appleMobile || standalone), session: data.session
+      }, event.origin);
+      if (!loggedIn || !supported || (appleMobile && !standalone)) { banner.hidden = true; return; }
+      if (Notification.permission === "granted") register(peer);
+      else showBanner(false);
+    } else if (data?.type === "kk-push-ask" && peer?.source === event.source && peer.session === data.session) {
+      showBanner(true);
+    }
+  });
+})();
+</script>
 <!-- 福井物流センター シフト・希望休アプリ（従業員用）を画面いっぱいに開く入口 -->
-<iframe src="https://script.google.com/macros/s/AKfycbwp0yaX2ddU-dI7eypCDVRkFK9GKIeSbsPTWXNJkv0X5x7SLzP3UhdluC0A132QueA8og/exec" title="シフト・希望休"></iframe>
+<iframe id="shift-frame" src="https://script.google.com/macros/s/AKfycbwp0yaX2ddU-dI7eypCDVRkFK9GKIeSbsPTWXNJkv0X5x7SLzP3UhdluC0A132QueA8og/exec" title="シフト・希望休"></iframe>
 </body>
 </html>
