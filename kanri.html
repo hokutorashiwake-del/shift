@@ -12,6 +12,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="manifest" href="manifest-kanri.webmanifest">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&display=swap">
 <style>
   html, body { margin: 0; height: 100%; background: #FAF8F1; }
   iframe { display: block; border: 0; width: 100%; height: 100vh; height: 100dvh; }
@@ -20,6 +21,14 @@
   #push-banner button { font: inherit; padding: 10px 16px; border-radius: 10px; border: 1px solid #1F6F68; cursor: pointer; }
   #push-enable { background: #14554F; color: #fff; }
   #push-later { background: #fff; color: #14554F; }
+  #push-prompt { box-sizing: border-box; width: calc(100% - 32px); max-width: 720px; padding: 22px; border: 2px solid #E9E5D8; border-radius: 16px; background: #fff; color: #27251F; font-family: "BIZ UDPGothic", sans-serif; overflow-wrap: anywhere; }
+  #push-prompt[open] { display: flex; flex-direction: column; gap: 16px; }
+  #push-prompt::backdrop { background: rgb(0 0 0 / 35%); }
+  #push-prompt-title { margin: 0; font-size: 19px; font-weight: 700; }
+  #push-prompt p { margin: 12px 0; font-size: 18px; }
+  #push-prompt button { width: 100%; padding: 20px; border: 0; border-radius: 14px; cursor: pointer; font: 700 21px "BIZ UDPGothic", sans-serif; }
+  #push-prompt-enable { background: #0F766E; color: #fff; }
+  @media (max-width: 700px) { #push-prompt { padding: 14px; } }
 </style>
 </head>
 <body data-push-role="admin">
@@ -29,6 +38,12 @@
   <button type="button" id="push-enable">通知を受け取る</button>
   <button type="button" id="push-later">あとで</button>
 </div>
+<dialog id="push-prompt" aria-labelledby="push-prompt-title" aria-describedby="push-prompt-body">
+  <h2 id="push-prompt-title">通知を受け取りますか？</h2>
+  <p id="push-prompt-body">希望休・有給の申請や取消をお知らせします。</p>
+  <button type="button" id="push-prompt-enable">通知を受け取る</button>
+  <form method="dialog"><button type="submit">あとで</button></form>
+</dialog>
 <script>
 (() => {
   const config = window.FIREBASE_CONFIG;
@@ -40,6 +55,7 @@
   const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const supported = !!(window.Notification && navigator.serviceWorker && window.PushManager);
+  const prompt = document.getElementById("push-prompt");
   const banner = document.getElementById("push-banner");
   const enable = document.getElementById("push-enable");
   const message = document.getElementById("push-message");
@@ -50,8 +66,8 @@
   try { deferred = localStorage.getItem(deferKey); } catch (_) {}
 
   function showBanner(explicit) {
-    if (!peer?.loggedIn || !supported || (appleMobile && !standalone)) return;
-    if (!explicit && (!standalone || deferred === today() || Notification.permission !== "default")) return;
+    if (prompt.open || !peer?.loggedIn || !supported || (appleMobile && !standalone)) return;
+    if (!explicit && (!standalone || peer.promptShown || deferred === today() || Notification.permission !== "default")) return;
     message.textContent = Notification.permission === "denied" ? "端末の設定で通知を許可してください。" : "";
     enable.hidden = Notification.permission === "denied";
     banner.hidden = false;
@@ -85,13 +101,24 @@
     return messagingLoad;
   }
 
-  function register(destination, permission = Promise.resolve(Notification.permission)) {
+  function sendPushReady(destination) {
+    const available = supported && (!appleMobile || standalone);
+    destination.source.postMessage({
+      type: "kk-push-ready", role, available, session: destination.session,
+      permission: available ? Notification.permission : "unsupported", standalone, appleMobile
+    }, destination.origin);
+  }
+
+  function register(destination, permission = Promise.resolve(Notification.permission), fromPrompt = false) {
     if (!destination?.loggedIn || running === destination.session) return;
     running = destination.session;
     enable.disabled = true;
     (async () => {
       if (await permission !== "granted") {
-        if (peer?.session === destination.session) showBanner(true);
+        if (peer?.session === destination.session) {
+          sendPushReady(destination);
+          if (!fromPrompt) showBanner(true);
+        }
         return;
       }
       const registration = await navigator.serviceWorker.register("firebase-messaging-sw.js");
@@ -106,11 +133,23 @@
       banner.hidden = true;
     })().catch(() => {
       if (peer?.session !== destination.session || !peer.loggedIn) return;
+      if (fromPrompt && Notification.permission === "granted") {
+        enable.hidden = false;
+        banner.hidden = false;
+      }
       if (!banner.hidden) message.textContent = "通知の設定に失敗しました。もう一度お試しください。";
     }).finally(() => {
       if (running === destination.session) { running = null; enable.disabled = false; }
     });
   }
+
+  document.getElementById("push-prompt-enable").addEventListener("click", () => {
+    if (!prompt.open || !peer?.loggedIn || running === peer.session) return;
+    const permission = Notification.permission === "default"
+      ? Notification.requestPermission() : Promise.resolve(Notification.permission);
+    prompt.close();
+    register(peer, permission, true);
+  });
 
   enable.addEventListener("click", () => {
     if (!peer?.loggedIn || enable.disabled) return;
@@ -135,18 +174,32 @@
     if (!source || source !== iframe?.contentWindow) return;
     const data = event.data;
     if (data?.type === "kk-push-hello") {
-      if (peer?.session !== data.session) banner.hidden = true;
       const loggedIn = data.loggedIn === true && data.role === role;
-      peer = { source: event.source, origin: event.origin, session: data.session, loggedIn };
+      const sameSession = peer?.session === data.session && peer?.source === event.source && peer?.origin === event.origin;
+      const promptShown = sameSession && loggedIn && peer.promptShown;
+      if (!sameSession || !loggedIn) {
+        banner.hidden = true;
+        if (prompt.open) prompt.close();
+      }
+      peer = { source: event.source, origin: event.origin, session: data.session, loggedIn, promptShown };
       setBadge(loggedIn ? data.unread : 0);
-      event.source.postMessage({
-        type: "kk-push-ready", role, available: supported && (!appleMobile || standalone), session: data.session
-      }, event.origin);
+      sendPushReady(peer);
       if (!loggedIn || !supported || (appleMobile && !standalone)) { banner.hidden = true; return; }
       if (Notification.permission === "granted") register(peer);
       else showBanner(false);
-    } else if (data?.type === "kk-push-ask" && peer?.source === event.source && peer.session === data.session) {
-      showBanner(true);
+    } else if (data?.type === "kk-push-ask" && peer?.source === event.source &&
+        peer.origin === event.origin && peer.session === data.session && peer.loggedIn) {
+      if (data.prompt !== true) {
+        showBanner(true);
+      } else if (supported && (!appleMobile || standalone)) {
+        if (Notification.permission === "granted") register(peer);
+        else if (Notification.permission === "denied") sendPushReady(peer);
+        else if (!peer.promptShown) {
+          peer.promptShown = true;
+          banner.hidden = true;
+          prompt.showModal();
+        }
+      }
     }
   });
 })();
