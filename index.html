@@ -19,6 +19,13 @@
   #push-banner { position: fixed; inset: auto 0 0; z-index: 10; display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: #FAF8F1; border-top: 2px solid #1F6F68; font: 700 18px system-ui, sans-serif; }
   #push-banner[hidden], #push-message:empty { display: none; }
   #push-banner button { font: inherit; padding: 10px 16px; border-radius: 10px; border: 1px solid #1F6F68; cursor: pointer; }
+  #push-login-guide { position: fixed; inset: 0 0 auto; z-index: 10; display: flex; justify-content: center; align-items: flex-start; gap: 8px; padding: calc(8px + env(safe-area-inset-top)) 12px 8px; background: #FEF3C7; color: #78350F; border: 2px solid #F59E0B; border-radius: 10px; font: 400 16px/1.4 "BIZ UDPGothic", sans-serif; }
+  #push-login-guide div { min-width: 0; overflow-wrap: anywhere; }
+  #push-login-guide strong { font-size: 18px; font-weight: 700; }
+  #push-login-guide p { margin: 2px 0 0; }
+  #push-login-guide p span { display: inline-block; max-width: 100%; }
+  #push-login-guide[hidden] { display: none; }
+  #push-login-guide button { flex: none; font: inherit; min-width: 40px; min-height: 40px; padding: 0; border-radius: 10px; border: 1px solid #F59E0B; background: #fff; color: inherit; cursor: pointer; }
   #push-enable { background: #14554F; color: #fff; }
   #push-later { background: #fff; color: #14554F; }
   #push-prompt { box-sizing: border-box; width: calc(100% - 32px); max-width: 720px; padding: 22px; border: 2px solid #E9E5D8; border-radius: 16px; background: #fff; color: #27251F; font-family: "BIZ UDPGothic", sans-serif; overflow-wrap: anywhere; }
@@ -38,6 +45,14 @@
   <button type="button" id="push-enable">通知を受け取る</button>
   <button type="button" id="push-later">あとで</button>
 </div>
+<div id="push-login-guide" hidden>
+  <div role="status">
+    <strong>はじめに1回だけ、ログインしてください</strong>
+    <p><span>① 自分の名前を押す</span>　<span>② 暗証番号（4けた）を入れる</span>　<span>③ 4けた入力すると自動でログイン</span></p>
+    <p>ログインすると、この端末があなたの端末として登録され、お知らせの通知が届くようになります。</p>
+  </div>
+  <button type="button" id="push-login-guide-close" aria-label="ログインの案内を閉じる">×</button>
+</div>
 <dialog id="push-prompt" aria-labelledby="push-prompt-title" aria-describedby="push-prompt-body">
   <h2 id="push-prompt-title">通知を受け取りますか？</h2>
   <p id="push-prompt-body">お知らせや希望休の締切をスマホでお知らせします。</p>
@@ -48,26 +63,66 @@
 (() => {
   const config = window.FIREBASE_CONFIG;
   const vapidKey = window.FIREBASE_VAPID_KEY;
-  if (!vapidKey || !config || !Object.values(config).every(Boolean)) return;
+  const configured = !!(vapidKey && config && Object.values(config).every(Boolean));
 
   const role = document.body.dataset.pushRole;
   const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
   const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  const supported = !!(window.Notification && navigator.serviceWorker && window.PushManager);
+  const ua = appleMobile ? (/iPhone|iPod/.test(navigator.userAgent) ? "iPhone" : "iPad") :
+    /Android/.test(navigator.userAgent) ? "Android" : "パソコン";
+  const deviceKey = "kk-device-id-v1";
+  let deviceId = "";
+  try {
+    deviceId = localStorage.getItem(deviceKey) || "";
+    if (!deviceId) {
+      const id = crypto.randomUUID();
+      localStorage.setItem(deviceKey, id);
+      deviceId = id;
+    }
+  } catch (_) {}
+
+  const supported = configured && !!(window.Notification && navigator.serviceWorker && window.PushManager);
+  const available = supported && (!appleMobile || standalone);
+  const promptOnLoad = available && Notification.permission === "default";
   const prompt = document.getElementById("push-prompt");
   const banner = document.getElementById("push-banner");
+  const loginGuide = document.getElementById("push-login-guide");
   const enable = document.getElementById("push-enable");
   const message = document.getElementById("push-message");
   const deferKey = "kk-push-later-" + role;
   let peer, messagingLoad, running;
+  let promptShown = false;
   const today = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
   let deferred = "";
   try { deferred = localStorage.getItem(deferKey); } catch (_) {}
 
+  const loginDoneKey = "kk-login-done-" + role;
+  let loginDone = false;
+  let loginGuideDismissed = false;
+  try { loginDone = localStorage.getItem(loginDoneKey) !== null; } catch (_) {}
+
+  function updateLoginGuide() {
+    loginGuide.hidden = prompt.open || loginDone || !!peer?.loggedIn || loginGuideDismissed;
+  }
+
+  prompt.addEventListener("close", updateLoginGuide);
+  document.getElementById("push-login-guide-close").addEventListener("click", () => {
+    loginGuideDismissed = true;
+    updateLoginGuide();
+  });
+
+  function showPrompt() {
+    if (promptShown) return;
+    banner.hidden = true;
+    prompt.showModal();
+    promptShown = true;
+    updateLoginGuide();
+  }
+
   function showBanner(explicit) {
-    if (prompt.open || !peer?.loggedIn || !supported || (appleMobile && !standalone)) return;
-    if (!explicit && (!standalone || peer.promptShown || deferred === today() || Notification.permission !== "default")) return;
+    if (prompt.open || !peer?.loggedIn || !available) return;
+    if (!explicit && (!standalone || promptShown || deferred === today() || Notification.permission !== "default")) return;
     message.textContent = Notification.permission === "denied" ? "端末の設定で通知を許可してください。" : "";
     enable.hidden = Notification.permission === "denied";
     banner.hidden = false;
@@ -102,9 +157,8 @@
   }
 
   function sendPushReady(destination) {
-    const available = supported && (!appleMobile || standalone);
     destination.source.postMessage({
-      type: "kk-push-ready", role, available, session: destination.session,
+      type: "kk-push-ready", role, available, session: destination.session, deviceId, ua,
       permission: available ? Notification.permission : "unsupported", standalone, appleMobile
     }, destination.origin);
   }
@@ -127,8 +181,6 @@
       const token = await messaging.getToken({ vapidKey, serviceWorkerRegistration: registration });
       if (!token) throw new Error("端末の登録番号を取得できませんでした");
       if (peer?.session !== destination.session || !peer.loggedIn) return;
-      const ua = appleMobile ? (/iPhone/.test(navigator.userAgent) ? "iPhone" : "iPad") :
-        /Android/.test(navigator.userAgent) ? "Android" : "パソコン";
       destination.source.postMessage({ type: "kk-push-token", token, role, ua, session: destination.session }, destination.origin);
       banner.hidden = true;
     })().catch(() => {
@@ -144,11 +196,19 @@
   }
 
   document.getElementById("push-prompt-enable").addEventListener("click", () => {
-    if (!prompt.open || !peer?.loggedIn || running === peer.session) return;
+    if (!prompt.open) return;
     const permission = Notification.permission === "default"
       ? Notification.requestPermission() : Promise.resolve(Notification.permission);
     prompt.close();
-    register(peer, permission, true);
+    if (peer?.loggedIn) {
+      register(peer, permission, true);
+    } else {
+      permission.then((result) => {
+        if (!peer?.loggedIn) return;
+        if (result === "granted") register(peer, permission, true);
+        else sendPushReady(peer);
+      }).catch(() => {});
+    }
   });
 
   enable.addEventListener("click", () => {
@@ -176,32 +236,35 @@
     if (data?.type === "kk-push-hello") {
       const loggedIn = data.loggedIn === true && data.role === role;
       const sameSession = peer?.session === data.session && peer?.source === event.source && peer?.origin === event.origin;
-      const promptShown = sameSession && loggedIn && peer.promptShown;
       if (!sameSession || !loggedIn) {
         banner.hidden = true;
-        if (prompt.open) prompt.close();
+        if (prompt.open && !promptOnLoad) prompt.close();
       }
-      peer = { source: event.source, origin: event.origin, session: data.session, loggedIn, promptShown };
+      peer = { source: event.source, origin: event.origin, session: data.session, loggedIn };
+      if (loggedIn) {
+        loginDone = true;
+        try { localStorage.setItem(loginDoneKey, "1"); } catch (_) {}
+      }
+      updateLoginGuide();
       setBadge(loggedIn ? data.unread : 0);
       sendPushReady(peer);
-      if (!loggedIn || !supported || (appleMobile && !standalone)) { banner.hidden = true; return; }
+      if (!loggedIn || !available) { banner.hidden = true; return; }
       if (Notification.permission === "granted") register(peer);
       else showBanner(false);
     } else if (data?.type === "kk-push-ask" && peer?.source === event.source &&
         peer.origin === event.origin && peer.session === data.session && peer.loggedIn) {
       if (data.prompt !== true) {
         showBanner(true);
-      } else if (supported && (!appleMobile || standalone)) {
+      } else if (available) {
         if (Notification.permission === "granted") register(peer);
         else if (Notification.permission === "denied") sendPushReady(peer);
-        else if (!peer.promptShown) {
-          peer.promptShown = true;
-          banner.hidden = true;
-          prompt.showModal();
-        }
+        else showPrompt();
       }
     }
   });
+
+  if (promptOnLoad) showPrompt();
+  else updateLoginGuide();
 })();
 </script>
 <!-- 福井物流センター シフト・希望休アプリ（従業員用）を画面いっぱいに開く入口 -->
