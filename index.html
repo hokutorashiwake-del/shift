@@ -92,8 +92,8 @@
   if (showHomeScreenGuide) {
     loginGuide.querySelector("strong").textContent = "はじめに、ホーム画面に追加してください";
     const [firstStep, secondStep, thirdStep] = loginGuide.querySelectorAll("p span");
-    firstStep.textContent = appleMobile ? "① 画面下の共有ボタン（□に↑）を押す" : "① 右上の点3つのメニューを押す";
-    secondStep.textContent = "② 「ホーム画面に追加」を押す";
+    firstStep.textContent = appleMobile ? "① 画面下の横三本線（≡）を押す（なければ共有ボタン □に↑）" : "① 右上の点3つのメニューを押す";
+    secondStep.textContent = appleMobile ? "② 「ホーム画面に追加」を押す（見つからなければ「共有」の中）" : "② 「ホーム画面に追加」を押す";
     thirdStep.textContent = "③ ホーム画面にできたアイコンから開いて、ログインする";
     loginGuide.querySelector("p:last-child").textContent = "ホーム画面のアイコンから開くと、お知らせの通知が届くようになります。この画面ではログインしないでください。";
     document.getElementById("push-login-guide-close").setAttribute("aria-label", "ホーム画面に追加する案内を閉じる");
