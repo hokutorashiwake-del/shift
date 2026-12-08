@@ -163,12 +163,28 @@
     }, destination.origin);
   }
 
-  function register(destination, permission = Promise.resolve(Notification.permission), fromPrompt = false) {
-    if (!destination?.loggedIn || running === destination.session) return;
+  function register(destination, permission = Promise.resolve(Notification.permission), fromPrompt = false, reregister = false) {
+    const isCurrent = () => peer?.source === destination.source && peer.origin === destination.origin &&
+      peer.session === destination.session && peer.loggedIn;
+    const reportError = (message) => {
+      if (isCurrent()) destination.source.postMessage({
+        type: "kk-push-reregister-error", role, session: destination.session, message
+      }, destination.origin);
+    };
+    if (!destination?.loggedIn) return;
+    if (running === destination.session) {
+      if (reregister) reportError("通知の設定中です。少し待ってからもう一度お試しください。");
+      return;
+    }
     running = destination.session;
     enable.disabled = true;
+    let failure = "通知の設定を読み込めませんでした。";
     (async () => {
       if (await permission !== "granted") {
+        if (reregister) {
+          reportError("端末の設定で通知を許可してください。");
+          return;
+        }
         if (peer?.session === destination.session) {
           sendPushReady(destination);
           if (!fromPrompt) showBanner(true);
@@ -178,12 +194,25 @@
       const registration = await navigator.serviceWorker.register("firebase-messaging-sw.js");
       await navigator.serviceWorker.ready;
       const messaging = await getMessaging();
-      const token = await messaging.getToken({ vapidKey, serviceWorkerRegistration: registration });
+      const options = { vapidKey, serviceWorkerRegistration: registration };
+      let oldToken;
+      if (reregister) {
+        failure = "現在の端末の登録番号を取得できませんでした。";
+        oldToken = await messaging.getToken(options) || "";
+        if (!isCurrent()) return;
+        failure = "古い通知の登録を解除できませんでした。";
+        if (!await messaging.deleteToken()) throw new Error(failure);
+      }
+      failure = "新しい端末の登録番号を取得できませんでした。";
+      const token = await messaging.getToken(options);
       if (!token) throw new Error("端末の登録番号を取得できませんでした");
-      if (peer?.session !== destination.session || !peer.loggedIn) return;
-      destination.source.postMessage({ type: "kk-push-token", token, role, ua, session: destination.session }, destination.origin);
+      if (!isCurrent()) return;
+      destination.source.postMessage({
+        type: "kk-push-token", token, role, ua, session: destination.session, ...(reregister ? { oldToken } : {})
+      }, destination.origin);
       banner.hidden = true;
     })().catch(() => {
+      if (reregister) { reportError(failure); return; }
       if (peer?.session !== destination.session || !peer.loggedIn) return;
       if (fromPrompt && Notification.permission === "granted") {
         enable.hidden = false;
@@ -251,9 +280,11 @@
       if (!loggedIn || !available) { banner.hidden = true; return; }
       if (Notification.permission === "granted") register(peer);
       else showBanner(false);
-    } else if (data?.type === "kk-push-ask" && peer?.source === event.source &&
+    } else if ((data?.type === "kk-push-ask" || data?.type === "kk-push-reregister") && peer?.source === event.source &&
         peer.origin === event.origin && peer.session === data.session && peer.loggedIn) {
-      if (data.prompt !== true) {
+      if (data.type === "kk-push-reregister") {
+        if (role === "staff") register(peer, Promise.resolve(available ? Notification.permission : "unsupported"), false, true);
+      } else if (data.prompt !== true) {
         showBanner(true);
       } else if (available) {
         if (Notification.permission === "granted") register(peer);
