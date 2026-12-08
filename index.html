@@ -91,10 +91,16 @@
   const showHomeScreenGuide = !standalone && (appleMobile || /Android/i.test(navigator.userAgent));
   if (showHomeScreenGuide) {
     loginGuide.querySelector("strong").textContent = "はじめに、ホーム画面に追加してください";
-    const [firstStep, secondStep, thirdStep] = loginGuide.querySelectorAll("p span");
-    firstStep.textContent = appleMobile ? "① 画面下の横三本線（≡）を押す（なければ共有ボタン □に↑）" : "① 右上の点3つのメニューを押す";
-    secondStep.textContent = appleMobile ? "② 「ホーム画面に追加」を押す（見つからなければ「共有」の中）" : "② 「ホーム画面に追加」を押す";
-    thirdStep.textContent = "③ ホーム画面にできたアイコンから開いて、ログインする";
+    const steps = appleMobile
+      ? ["① 画面下の横三本線（≡）を押す（なければ②から）", "② 共有ボタン □に↑を押す", "③ 下にスワイプするとある「ホーム画面に追加」を押す", "④ 「ホーム画面に追加」の横の「追加」を押す", "⑤ ホーム画面にできたアイコンから開いて、ログインする"]
+      : ["① 右上の点3つのメニューを押す", "② 「ホーム画面に追加」を押す", "③ ホーム画面にできたアイコンから開いて、ログインする"];
+    const stepsBox = loginGuide.querySelector("p");
+    stepsBox.replaceChildren(...steps.flatMap((text, i) => {
+      const span = document.createElement("span");
+      span.textContent = text;
+      if (appleMobile) span.style.display = "block";
+      return i ? [document.createTextNode("　"), span] : [span];
+    }));
     loginGuide.querySelector("p:last-child").textContent = "ホーム画面のアイコンから開くと、お知らせの通知が届くようになります。この画面ではログインしないでください。";
     document.getElementById("push-login-guide-close").setAttribute("aria-label", "ホーム画面に追加する案内を閉じる");
   }
