@@ -88,6 +88,16 @@
   const prompt = document.getElementById("push-prompt");
   const banner = document.getElementById("push-banner");
   const loginGuide = document.getElementById("push-login-guide");
+  const showHomeScreenGuide = !standalone && (appleMobile || /Android/i.test(navigator.userAgent));
+  if (showHomeScreenGuide) {
+    loginGuide.querySelector("strong").textContent = "はじめに、ホーム画面に追加してください";
+    const [firstStep, secondStep, thirdStep] = loginGuide.querySelectorAll("p span");
+    firstStep.textContent = appleMobile ? "① 画面下の共有ボタン（□に↑）を押す" : "① 右上の点3つのメニューを押す";
+    secondStep.textContent = "② 「ホーム画面に追加」を押す";
+    thirdStep.textContent = "③ ホーム画面にできたアイコンから開いて、ログインする";
+    loginGuide.querySelector("p:last-child").textContent = "ホーム画面のアイコンから開くと、お知らせの通知が届くようになります。この画面ではログインしないでください。";
+    document.getElementById("push-login-guide-close").setAttribute("aria-label", "ホーム画面に追加する案内を閉じる");
+  }
   const enable = document.getElementById("push-enable");
   const message = document.getElementById("push-message");
   const deferKey = "kk-push-later-" + role;
@@ -103,7 +113,8 @@
   try { loginDone = localStorage.getItem(loginDoneKey) !== null; } catch (_) {}
 
   function updateLoginGuide() {
-    loginGuide.hidden = prompt.open || loginDone || !!peer?.loggedIn || loginGuideDismissed;
+    loginGuide.hidden = prompt.open || loginGuideDismissed ||
+      (!showHomeScreenGuide && (loginDone || !!peer?.loggedIn));
   }
 
   prompt.addEventListener("close", updateLoginGuide);
